@@ -3,112 +3,78 @@ require_once 'connect.php';
 require_once 'functions.php';
 
 $errors = [];
+
 $title = '';
 $description = '';
-$imageURL = '';
-$imageAlt = '';
 $durationWeeks = '';
 $levelID = '';
 
-// Get actual VARCHAR limits
-$stmt = $pdo->query("
-    SELECT COLUMN_NAME, CHARACTER_MAXIMUM_LENGTH
-    FROM INFORMATION_SCHEMA.COLUMNS
-    WHERE TABLE_SCHEMA = DATABASE()
-    AND TABLE_NAME = 'courses'
-    AND COLUMN_NAME IN ('Title', 'Description', 'ImageURL', 'ImageAlt')
-");
-$limits = $stmt->fetchAll(PDO::FETCH_KEY_PAIR);
-
-// Get levels
-$levels = $pdo->query(
+$levelStmt = $pdo->query(
     'SELECT LevelID, LevelName FROM levels ORDER BY LevelID'
-)->fetchAll(PDO::FETCH_ASSOC);
+);
+$levels = $levelStmt->fetchAll(PDO::FETCH_ASSOC);
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $title = trim($_POST['Title'] ?? '');
-    $description = trim($_POST['Description'] ?? '');
-    $imageURL = trim($_POST['ImageURL'] ?? '');
-    $imageAlt = trim($_POST['ImageAlt'] ?? '');
-    $durationWeeks = trim($_POST['DurationWeeks'] ?? '');
-    $levelID = trim($_POST['LevelID'] ?? '');
+    $title = trim($_POST['title'] ?? '');
+    $description = trim($_POST['description'] ?? '');
+    $durationWeeks = trim($_POST['durationWeeks'] ?? '');
+    $levelID = trim($_POST['levelID'] ?? '');
 
-    $textLength = function ($value) {
-        return function_exists('mb_strlen')
-            ? mb_strlen($value, 'UTF-8')
-            : strlen($value);
-    };
-
-    // Validate title
     if ($title === '') {
         $errors[] = 'Course title is required.';
-    } elseif (isset($limits['Title']) && $textLength($title) > $limits['Title']) {
-        $errors[] = 'Course title exceeds the allowed length.';
     }
 
-    // Validate description
     if ($description === '') {
         $errors[] = 'Course description is required.';
-    } elseif (isset($limits['Description']) && $textLength($description) > $limits['Description']) {
-        $errors[] = 'Course description exceeds the allowed length.';
     }
 
-    // Validate image URL
-    if (isset($limits['ImageURL']) && $textLength($imageURL) > $limits['ImageURL']) {
-        $errors[] = 'Image URL exceeds the allowed length.';
+    if (!filter_var($durationWeeks, FILTER_VALIDATE_INT) ||
+        (int)$durationWeeks < 1) {
+        $errors[] = 'Duration must be a positive whole number.';
     }
 
-    // Validate image alt text
-    if ($imageAlt === '') {
-        $errors[] = 'Image alt text is required.';
-    } elseif (isset($limits['ImageAlt']) && $textLength($imageAlt) > $limits['ImageAlt']) {
-        $errors[] = 'Image alt text exceeds the allowed length.';
+    if (!filter_var($levelID, FILTER_VALIDATE_INT) ||
+        !in_array((int)$levelID, array_column($levels, 'LevelID'))) {
+        $errors[] = 'Please select a valid course level.';
     }
 
-    // Validate duration weeks
-    if (!preg_match('/^[1-9][0-9]*$/', $durationWeeks) ||
-        filter_var($durationWeeks, FILTER_VALIDATE_INT) === false) {
-        $errors[] = 'Duration must be a positive whole number of weeks.';
-    }
+    $imageFile = null;
 
-    // Validate level ID
-    if (!preg_match('/^[1-9][0-9]*$/', $levelID) ||
-        filter_var($levelID, FILTER_VALIDATE_INT) === false) {
-        $errors[] = 'Please select a valid Level ID.';
-    } else {
-        $check = $pdo->prepare(
-            'SELECT COUNT(*) FROM levels WHERE LevelID = ?'
-        );
-        $check->execute([(int) $levelID]);
+    if (!$errors) {
+        try {
+            $imageFile = uploadCourseImage($_FILES['file'] ?? null);
 
-        if (!$check->fetchColumn()) {
-            $errors[] = 'The selected Level ID does not exist.';
+            $stmt = $pdo->prepare(
+                'INSERT INTO courses
+                (Title, Description, ImageURL, DurationWeeks, LevelID)
+                VALUES (:title, :description, :image, :duration, :level)'
+            );
+
+            $stmt->execute([
+                'title' => $title,
+                'description' => $description,
+                'image' => $imageFile,
+                'duration' => (int)$durationWeeks,
+                'level' => (int)$levelID
+            ]);
+
+            header('Location: index.php');
+            exit;
+
+        } catch (RuntimeException $e) {
+            $errors[] = $e->getMessage();
+
+        } catch (PDOException $e) {
+            if ($imageFile !== null) {
+                deleteCourseImage($imageFile);
+            }
+
+            error_log($e->getMessage());
+            $errors[] = 'The course could not be saved. Please try again.';
         }
-    }
-
-    // Insert course
-    if (empty($errors)) {
-        $stmt = $pdo->prepare(
-            'INSERT INTO courses
-            (Title, Description, ImageURL, ImageAlt, DurationWeeks, LevelID)
-            VALUES (?, ?, ?, ?, ?, ?)'
-        );
-
-        $stmt->execute([
-            $title,
-            $description,
-            $imageURL,
-            $imageAlt,
-            (int) $durationWeeks,
-            (int) $levelID
-        ]);
-
-        header('Location: index.php');
-        exit;
     }
 }
 ?>
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -118,89 +84,83 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
-    <main class="section">
-        <div class="section-heading">
-            <span class="tag">LEARN AND GROW</span>
-            <h2>Add a New Course</h2>
-            <p>Enter the details below to add a new course to Learnora.</p>
+
+<header class="header">
+    <a href="index.php" class="logo">Learnora</a>
+    <nav>
+        <a href="index.php">Home</a>
+        <a href="index.php#courses">Courses</a>
+        <a href="index.php#about">About</a>
+    </nav>
+</header>
+
+<main class="form-page">
+    <h1>Add a New Course</h1>
+
+    <?php if ($errors): ?>
+        <div class="form-errors">
+            <?php foreach ($errors as $error): ?>
+                <p><?= htmlspecialchars($error) ?></p>
+            <?php endforeach; ?>
         </div>
+    <?php endif; ?>
 
-        <?php if (!empty($errors)): ?>
-            <div class="form-errors">
-                <?php foreach ($errors as $error): ?>
-                    <p><?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></p>
-                <?php endforeach; ?>
-            </div>
-        <?php endif; ?>
+    <form method="POST" enctype="multipart/form-data" class="course-form">
 
-        <form method="POST" action="add.php" class="course-form">
+        <label for="title">Course Title</label>
+        <input
+            type="text"
+            id="title"
+            name="title"
+            value="<?= htmlspecialchars($title) ?>"
+            required
+        >
 
-            <label for="Title">Course Title</label>
-            <input
-                type="text"
-                id="Title"
-                name="Title"
-                value="<?= htmlspecialchars($title, ENT_QUOTES, 'UTF-8') ?>"
-                required
-            >
+        <label for="description">Course Description</label>
+        <textarea
+            id="description"
+            name="description"
+            rows="5"
+            required
+        ><?= htmlspecialchars($description) ?></textarea>
 
-            <label for="Description">Course Description</label>
-            <textarea
-                id="Description"
-                name="Description"
-                rows="5"
-                placeholder="Enter course description..."
-                required
-            ><?= htmlspecialchars($description, ENT_QUOTES, 'UTF-8') ?></textarea>
+        <label for="file">Course Image (JPG, PNG or WEBP, maximum 2 MB)</label>
+        <input
+            type="file"
+            id="file"
+            name="file"
+            accept="image/jpeg,image/png,image/webp"
+        >
 
-            <label for="ImageURL">Image URL</label>
-            <input
-                type="text"
-                id="ImageURL"
-                name="ImageURL"
-                value="<?= htmlspecialchars($imageURL, ENT_QUOTES, 'UTF-8') ?>"
-            >
+        <label for="durationWeeks">Duration (Weeks)</label>
+        <input
+            type="number"
+            id="durationWeeks"
+            name="durationWeeks"
+            min="1"
+            value="<?= htmlspecialchars($durationWeeks) ?>"
+            required
+        >
 
-            <label for="ImageAlt">Image Alt Text</label>
-            <input
-                type="text"
-                id="ImageAlt"
-                name="ImageAlt"
-                placeholder="Describe the course image..."
-                value="<?= htmlspecialchars($imageAlt, ENT_QUOTES, 'UTF-8') ?>"
-                required
-            >
+        <label for="levelID">Course Level</label>
+        <select id="levelID" name="levelID" required>
+            <option value="">Select a level</option>
 
-            <label for="DurationWeeks">Duration (Weeks)</label>
-            <input
-                type="number"
-                id="DurationWeeks"
-                name="DurationWeeks"
-                min="1"
-                step="1"
-                placeholder="Example: 8"
-                value="<?= htmlspecialchars($durationWeeks, ENT_QUOTES, 'UTF-8') ?>"
-                required
-            >
+            <?php foreach ($levels as $level): ?>
+                <option
+                    value="<?= (int)$level['LevelID'] ?>"
+                    <?= $levelID == $level['LevelID'] ? 'selected' : '' ?>
+                >
+                    <?= (int)$level['LevelID'] ?> -
+                    <?= htmlspecialchars($level['LevelName']) ?>
+                </option>
+            <?php endforeach; ?>
+        </select>
 
-            <label for="LevelID">Level ID</label>
-            <select name="LevelID" id="LevelID" required>
-                <option value="">Select a Level ID</option>
+        <button type="submit" class="btn">Add Course</button>
+        <a href="index.php" class="cancel-btn">Cancel</a>
+    </form>
+</main>
 
-                <?php foreach ($levels as $level): ?>
-                    <option
-                        value="<?= (int) $level['LevelID'] ?>"
-                        <?= (string) $levelID === (string) $level['LevelID'] ? 'selected' : '' ?>
-                    >
-                        <?= (int) $level['LevelID'] ?> - <?= htmlspecialchars($level['LevelName'], ENT_QUOTES, 'UTF-8') ?>
-                    </option>
-                <?php endforeach; ?>
-            </select>
-
-            <button type="submit" class="btn">Add Course +</button>
-            <a href="index.php" class="btn">Cancel</a>
-
-        </form>
-    </main>
 </body>
 </html>
