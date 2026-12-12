@@ -11,5 +11,3 @@ $pass = '7otLKrStZWN6CT';
 $charset = 'utf8mb4';
 
 $dsn = "mysql:host=$host;dbname=$db;charset=$charset";
-
-?>

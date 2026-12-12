@@ -1,61 +1,77 @@
 <?php
-function formatDuration($weeks) {
-    return $weeks == 1 ? "1 week" : $weeks . " weeks";
+
+function e($value): string
+{
+    return htmlspecialchars((string)($value ?? ''), ENT_QUOTES, 'UTF-8');
 }
 
-function uploadCourseImage($file) {
-    if (!isset($file) || $file['error'] === UPLOAD_ERR_NO_FILE) {
+function getLevels(PDO $pdo): array
+{
+    $stmt = $pdo->prepare(
+        'SELECT LevelID, LevelName FROM levels ORDER BY LevelID'
+    );
+    $stmt->execute();
+    return $stmt->fetchAll();
+}
+
+function uploadCourseImage(array &$errors): ?string
+{
+    $file = $_FILES['file'] ?? null;
+
+    if ($file === null || $file['error'] === UPLOAD_ERR_NO_FILE) {
         return null;
     }
 
-    if ($file['error'] !== UPLOAD_ERR_OK) {
-        throw new RuntimeException("The image upload failed.");
-    }
-
     $maxSize = 2 * 1024 * 1024;
-
-    if ($file['size'] > $maxSize) {
-        throw new RuntimeException("Image must be 2 MB or smaller.");
-    }
-
     $allowed = [
         'image/jpeg' => 'jpg',
         'image/png' => 'png',
-        'image/webp' => 'webp'
+        'image/webp' => 'webp',
     ];
+
+    if ($file['error'] !== UPLOAD_ERR_OK) {
+        $errors[] = 'The upload failed. Please try again.';
+        return null;
+    }
+
+    if (!is_uploaded_file($file['tmp_name'])) {
+        $errors[] = 'The uploaded file is not valid.';
+        return null;
+    }
+
+    if ($file['size'] > $maxSize) {
+        $errors[] = 'File is too large (maximum 2 MB).';
+        return null;
+    }
 
     $finfo = new finfo(FILEINFO_MIME_TYPE);
     $mime = $finfo->file($file['tmp_name']);
 
     if (!isset($allowed[$mime])) {
-        throw new RuntimeException("Only JPG, PNG and WEBP images are allowed.");
+        $errors[] = 'Only JPG, PNG or WEBP images are allowed.';
+        return null;
     }
 
-    if (getimagesize($file['tmp_name']) === false) {
-        throw new RuntimeException("The uploaded file is not a valid image.");
+    $uploadDir = __DIR__ . '/uploads';
+
+    if (!is_dir($uploadDir) || !is_writable($uploadDir)) {
+        $errors[] = 'The uploads folder is missing or is not writable.';
+        return null;
     }
 
-    $uploadDirectory = __DIR__ . '/uploads/';
+    $imageFile = bin2hex(random_bytes(16)) . '.' . $allowed[$mime];
+    $imagePath = $uploadDir . '/' . $imageFile;
 
-    if (!is_dir($uploadDirectory)) {
-        mkdir($uploadDirectory, 0755, true);
+    if (!move_uploaded_file($file['tmp_name'], $imagePath)) {
+        $errors[] = 'The image could not be saved.';
+        return null;
     }
 
-    if (!is_writable($uploadDirectory)) {
-        throw new RuntimeException("The uploads folder is not writable.");
-    }
-
-    $filename = bin2hex(random_bytes(16)) . '.' . $allowed[$mime];
-    $destination = $uploadDirectory . $filename;
-
-    if (!move_uploaded_file($file['tmp_name'], $destination)) {
-        throw new RuntimeException("The image could not be saved.");
-    }
-
-    return $filename;
+    return $imageFile;
 }
 
-function deleteCourseImage($filename) {
+function removeCourseImage(?string $filename): void
+{
     if (empty($filename)) {
         return;
     }
@@ -66,4 +82,3 @@ function deleteCourseImage($filename) {
         unlink($path);
     }
 }
-?>
